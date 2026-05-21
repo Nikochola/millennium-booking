@@ -138,6 +138,17 @@ const t = {
   scanAnother: "სხვა ბილეთის სკანი",
   loading: "იტვირთება…",
   soldOut: "გაყიდულია",
+  manualBooking: "ხელით დაჯავშნა",
+  manualBookingTitle: "ხელით დაჯავშნის შექმნა",
+  selectEvent: "აირჩიე ღონისძიება",
+  spotPlaceholderSeat: "მაგ. B12",
+  spotPlaceholderSection: "აირჩიე სექცია",
+  spotField: "ადგილი",
+  downloadQr: "QR-ის ჩამოტვირთვა",
+  newQrReady: "ბილეთი მზადაა",
+  noEventsCreate: "ჯერ ღონისძიება არ შეგიქმნია.",
+  spotTaken: "ეს ადგილი უკვე დაჯავშნილია.",
+  qrCol: "QR",
 };
 
 const MONTH_KA = {
@@ -328,6 +339,54 @@ function App() {
               setBookings((curr) =>
                 curr.map((b) => (b.id === id ? { ...b, checkedIn: val } : b)),
               );
+            }}
+            onManualBooking={async ({ event, spotId, name, contact, className }) => {
+              const facility = getFacility(event);
+              let selectionLabel = "";
+              let updatedEvent = { ...event };
+              if (facility.mode === "seats") {
+                if ((event.bookedSeats || []).includes(spotId)) {
+                  throw new Error(t.spotTaken);
+                }
+                selectionLabel = spotId;
+                updatedEvent = {
+                  ...updatedEvent,
+                  bookedSeats: [...(event.bookedSeats || []), spotId],
+                };
+              } else {
+                const section = facility.sections.find((s) => s.id === spotId);
+                if (!section) throw new Error(t.spotTaken);
+                const taken = event.sectionBookings?.[spotId] || 0;
+                if (taken >= section.capacity) throw new Error(t.spotTaken);
+                selectionLabel = section.name;
+                updatedEvent = {
+                  ...updatedEvent,
+                  sectionBookings: {
+                    ...(event.sectionBookings || {}),
+                    [spotId]: taken + 1,
+                  },
+                };
+              }
+              await updateEventBookingState(updatedEvent);
+              const ticketCode = makeTicketCode();
+              const booking = await insertBooking({
+                ticketCode,
+                eventId: event.id,
+                eventTitle: event.title,
+                eventGeorgianTitle: event.georgianTitle,
+                eventDate: event.date,
+                eventTime: event.time,
+                name,
+                contact,
+                className,
+                selectionLabel,
+                spotId,
+              });
+              setEvents((curr) =>
+                curr.map((e) => (e.id === updatedEvent.id ? updatedEvent : e)),
+              );
+              setBookings((curr) => [booking, ...curr]);
+              return booking;
             }}
             onGoScan={() => navigate("/admin/scan")}
           />
@@ -618,7 +677,6 @@ function EventDetail({
               {facility.mode === "seats" ? t.selectSeats : t.selectSection}
             </h2>
           </div>
-          <Legend mode={facility.mode} />
         </div>
 
         <div className={`map-frame ${facility.mode === "stadium" ? "map-frame-bare" : ""}`}>
@@ -809,9 +867,15 @@ function StadiumMap({ facility, event, selectedSections, onToggle }) {
             <text className="stadium-label georgian" x={sections[id].labelX} y={sections[id].labelY} textAnchor="middle">
               {labels[id]}
             </text>
-            <text className="stadium-count" x={sections[id].labelX} y={sections[id].labelY + 50} textAnchor="middle">
-              {remaining}/{section.capacity}
-            </text>
+            {isFull ? (
+              <text className="stadium-count stadium-sold georgian" x={sections[id].labelX} y={sections[id].labelY + 50} textAnchor="middle">
+                ადგილი არ არის
+              </text>
+            ) : (
+              <text className="stadium-count" x={sections[id].labelX} y={sections[id].labelY + 50} textAnchor="middle">
+                {remaining}/{section.capacity}
+              </text>
+            )}
           </g>
         );
       })}
@@ -955,7 +1019,14 @@ function ConfirmationModal({ info, onClose }) {
         </div>
 
         <div className="modal-actions">
-          <button className="btn btn-primary" onClick={onClose}>{t.done}</button>
+          <button className="btn btn-ghost" onClick={onClose}>{t.done}</button>
+          <button
+            className="btn btn-primary"
+            onClick={() => downloadQrPng(info.ticketCode)}
+          >
+            <Download size={16} />
+            <span className="georgian">{t.downloadQr}</span>
+          </button>
         </div>
       </div>
     </div>
@@ -1047,13 +1118,33 @@ function AdminLogin({ onSuccess }) {
   );
 }
 
+async function downloadQrPng(code) {
+  try {
+    const url = await QRCode.toDataURL(code, {
+      margin: 1,
+      width: 600,
+      color: { dark: "#191827", light: "#ffffff" },
+    });
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `ticket-${code}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } catch (e) {
+    alert(e.message || String(e));
+  }
+}
+
 function AdminDashboard({
-  events, bookings, onCreateEvent, onDeleteEvent, onToggleCheckedIn, onGoScan,
+  events, bookings, onCreateEvent, onDeleteEvent, onToggleCheckedIn, onManualBooking, onGoScan,
 }) {
   const [tab, setTab] = useState("events");
   const [eventFilter, setEventFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [isCreateOpen, setCreateOpen] = useState(false);
+  const [isManualOpen, setManualOpen] = useState(false);
+  const [manualResult, setManualResult] = useState(null);
   const [busy, setBusy] = useState(false);
 
   const filteredBookings = useMemo(() => {
@@ -1196,6 +1287,14 @@ function AdminDashboard({
               <Download size={16} />
               <span className="georgian">{t.exportCsv}</span>
             </button>
+            <button
+              className="btn btn-primary"
+              onClick={() => setManualOpen(true)}
+              disabled={events.length === 0}
+            >
+              <Plus size={16} />
+              <span className="georgian">{t.manualBooking}</span>
+            </button>
           </div>
 
           {filteredBookings.length === 0 ? (
@@ -1212,6 +1311,7 @@ function AdminDashboard({
                     <th className="georgian">{t.eventCol}</th>
                     <th className="georgian">{t.spotCol}</th>
                     <th className="georgian">{t.statusCol}</th>
+                    <th>{t.qrCol}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1233,6 +1333,15 @@ function AdminDashboard({
                           <span className="georgian">{b.checkedIn ? t.checkedIn : t.checkIn}</span>
                         </label>
                       </td>
+                      <td>
+                        <button
+                          className="icon-btn"
+                          title={t.downloadQr}
+                          onClick={() => downloadQrPng(b.ticketCode)}
+                        >
+                          <QrCode size={16} />
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -1247,6 +1356,33 @@ function AdminDashboard({
           onClose={() => setCreateOpen(false)}
           onCreate={handleCreate}
           busy={busy}
+        />
+      )}
+
+      {isManualOpen && (
+        <ManualBookingModal
+          events={events}
+          onClose={() => setManualOpen(false)}
+          onSubmit={async (payload) => {
+            setBusy(true);
+            try {
+              const booking = await onManualBooking(payload);
+              setManualOpen(false);
+              setManualResult(booking);
+            } catch (e) {
+              alert(e.message || String(e));
+            } finally {
+              setBusy(false);
+            }
+          }}
+          busy={busy}
+        />
+      )}
+
+      {manualResult && (
+        <ManualBookingResultModal
+          booking={manualResult}
+          onClose={() => setManualResult(null)}
         />
       )}
     </div>
@@ -1543,6 +1679,185 @@ function AdminScan({ bookings, onToggleCheckedIn }) {
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+function ManualBookingModal({ events, onClose, onSubmit, busy }) {
+  const [eventId, setEventId] = useState(events[0]?.id || "");
+  const event = events.find((e) => e.id === eventId);
+  const facility = event ? getFacility(event) : null;
+
+  // Compute available spots for the chosen event
+  let availableSpots = [];
+  if (event && facility) {
+    if (facility.mode === "seats") {
+      const taken = new Set(event.bookedSeats || []);
+      availableSpots = facility.rows.flatMap((row) =>
+        Array.from({ length: facility.seatsPerRow }, (_, i) => `${row}${i + 1}`),
+      ).filter((seat) => !taken.has(seat));
+    } else {
+      availableSpots = facility.sections
+        .filter((s) => (event.sectionBookings?.[s.id] || 0) < s.capacity)
+        .map((s) => ({ id: s.id, label: s.name }));
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+      <form
+        className="modal"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => {
+          e.preventDefault();
+          const fd = new FormData(e.currentTarget);
+          onSubmit({
+            event,
+            spotId: fd.get("spotId"),
+            name: fd.get("name"),
+            className: fd.get("className"),
+            contact: fd.get("contact"),
+          });
+        }}
+      >
+        <div className="modal-head">
+          <div>
+            <p className="kicker">{t.manualBooking}</p>
+            <h2 className="georgian-display">{t.manualBookingTitle}</h2>
+          </div>
+          <button className="icon-btn" type="button" onClick={onClose} aria-label="Close">
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="form-grid">
+          <label className="wide">
+            <span className="georgian">{t.eventCol}</span>
+            <select
+              name="eventId"
+              value={eventId}
+              onChange={(e) => setEventId(e.target.value)}
+              required
+            >
+              {events.map((ev) => (
+                <option key={ev.id} value={ev.id}>
+                  {ev.georgianTitle} — {ev.date} {ev.time}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="wide">
+            <span className="georgian">{t.spotField}</span>
+            {facility?.mode === "seats" ? (
+              <select name="spotId" required defaultValue="">
+                <option value="" disabled>{t.spotPlaceholderSeat}</option>
+                {availableSpots.map((seat) => (
+                  <option key={seat} value={seat}>{seat}</option>
+                ))}
+              </select>
+            ) : (
+              <select name="spotId" required defaultValue="">
+                <option value="" disabled>{t.spotPlaceholderSection}</option>
+                {availableSpots.map((s) => (
+                  <option key={s.id} value={s.id}>{s.label}</option>
+                ))}
+              </select>
+            )}
+          </label>
+
+          <label className="wide">
+            <span className="georgian">{t.nameLabel}</span>
+            <input name="name" placeholder={t.namePlaceholder} required />
+          </label>
+          <label>
+            <span className="georgian">{t.classLabel}</span>
+            <select name="className" required defaultValue="">
+              <option value="" disabled>{t.classPlaceholder}</option>
+              {CLASS_OPTIONS.map((cls) => (
+                <option key={cls} value={cls}>{cls}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span className="georgian">{t.contactLabel}</span>
+            <input name="contact" placeholder={t.contactPlaceholder} required />
+          </label>
+        </div>
+
+        <div className="modal-actions">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>{t.cancel}</button>
+          <button className="btn btn-primary" type="submit" disabled={busy || !event}>
+            {busy ? <Loader size={16} className="spin" /> : <Plus size={16} />}
+            <span className="georgian">{t.confirm}</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function ManualBookingResultModal({ booking, onClose }) {
+  const [qrUrl, setQrUrl] = useState(null);
+
+  useEffect(() => {
+    QRCode.toDataURL(booking.ticketCode, {
+      margin: 1,
+      width: 480,
+      color: { dark: "#191827", light: "#ffffff" },
+    })
+      .then(setQrUrl)
+      .catch(() => setQrUrl(null));
+  }, [booking.ticketCode]);
+
+  return (
+    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+      <div className="modal modal-confirm" onClick={(e) => e.stopPropagation()}>
+        <div className="confirm-icon"><Check size={26} /></div>
+        <h2 className="georgian-display">{t.newQrReady}</h2>
+
+        <div className="ticket-stub">
+          <div className="ticket-stub-head">
+            <span className="kicker">{t.ticket}</span>
+            <strong className="georgian-display">{booking.eventGeorgianTitle}</strong>
+            <span className="ticket-when">{booking.eventDate} · {booking.eventTime}</span>
+          </div>
+          <div className="ticket-stub-perf" aria-hidden />
+          <div className="ticket-stub-body">
+            {qrUrl && (
+              <div className="ticket-qr">
+                <img src={qrUrl} alt={booking.ticketCode} />
+              </div>
+            )}
+            <dl>
+              <div>
+                <dt className="georgian">{t.nameLabel}</dt>
+                <dd>{booking.name}</dd>
+              </div>
+              <div>
+                <dt className="georgian">{t.classLabel}</dt>
+                <dd>{booking.className}</dd>
+              </div>
+              <div>
+                <dt className="georgian">{t.forSelection}</dt>
+                <dd className="georgian">{booking.selectionLabel}</dd>
+              </div>
+            </dl>
+            <div className="ticket-code">
+              <span className="kicker">{t.ticketCode}</span>
+              <code>{booking.ticketCode}</code>
+            </div>
+          </div>
+        </div>
+
+        <div className="modal-actions">
+          <button className="btn btn-ghost" onClick={onClose}>{t.done}</button>
+          <button className="btn btn-primary" onClick={() => downloadQrPng(booking.ticketCode)}>
+            <Download size={16} />
+            <span className="georgian">{t.downloadQr}</span>
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

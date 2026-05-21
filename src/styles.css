@@ -802,7 +802,16 @@ h4.georgian-display { font-family: var(--display-ka) !important; }
   cursor: not-allowed;
 }
 .stadium-section.full polygon {
-  fill: #cbc9d8;
+  fill: #c9c8d4;
+}
+.stadium-section.full .stadium-label {
+  fill: #6b6a7d;
+}
+.stadium-sold {
+  font-size: 30px !important;
+  font-weight: 700;
+  fill: #6b6a7d !important;
+  letter-spacing: 1px;
 }
 
 .stadium-label {
