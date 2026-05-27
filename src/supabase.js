@@ -140,6 +140,11 @@ export async function setBookingCheckedIn(id, checkedIn) {
   if (error) throw error;
 }
 
+export async function deleteBookingRow(id) {
+  const { error } = await supabase.from("bookings").delete().eq("id", id);
+  if (error) throw error;
+}
+
 export async function findBookingByCode(code) {
   const { data, error } = await supabase
     .from("bookings")

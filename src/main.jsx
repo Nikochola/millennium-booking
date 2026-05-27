@@ -23,6 +23,7 @@ import {
 import QRCode from "qrcode";
 import {
   ADMIN_PASSWORD,
+  deleteBookingRow,
   deleteEventRow,
   fetchBookings,
   fetchEvents,
@@ -121,7 +122,9 @@ const t = {
   searchPlaceholder: "ძებნა სახელით, კლასით ან კონტაქტით…",
   noBookings: "ჯავშანი ჯერ არ არის.",
   deleteEvent: "წაშლა",
+  deleteBooking: "ჯავშნის წაშლა",
   confirmDelete: "წავშალო ღონისძიება და ყველა მისი ჯავშანი?",
+  confirmDeleteBooking: "წავშალო ეს ჯავშანი?",
   allEvents: "ყველა ღონისძიება",
   ticket: "ბილეთი",
   ticketCode: "ბილეთის კოდი",
@@ -339,6 +342,43 @@ function App() {
               setBookings((curr) =>
                 curr.map((b) => (b.id === id ? { ...b, checkedIn: val } : b)),
               );
+            }}
+            onDeleteBooking={async (id) => {
+              const booking = bookings.find((b) => b.id === id);
+              await deleteBookingRow(id);
+              if (booking) {
+                const event = events.find((e) => e.id === booking.eventId);
+                if (event) {
+                  const facility = getFacility(event);
+                  let updatedEvent = event;
+                  if (facility.mode === "seats") {
+                    updatedEvent = {
+                      ...event,
+                      bookedSeats: (event.bookedSeats || []).filter(
+                        (s) => s !== booking.spotId,
+                      ),
+                    };
+                  } else {
+                    const taken = event.sectionBookings?.[booking.spotId] || 0;
+                    updatedEvent = {
+                      ...event,
+                      sectionBookings: {
+                        ...(event.sectionBookings || {}),
+                        [booking.spotId]: Math.max(0, taken - 1),
+                      },
+                    };
+                  }
+                  try {
+                    await updateEventBookingState(updatedEvent);
+                    setEvents((curr) =>
+                      curr.map((e) => (e.id === updatedEvent.id ? updatedEvent : e)),
+                    );
+                  } catch (e) {
+                    console.warn("Failed to free capacity after delete", e);
+                  }
+                }
+              }
+              setBookings((curr) => curr.filter((b) => b.id !== id));
             }}
             onManualBooking={async ({ event, spotId, name, contact, className }) => {
               const facility = getFacility(event);
@@ -1137,7 +1177,7 @@ async function downloadQrPng(code) {
 }
 
 function AdminDashboard({
-  events, bookings, onCreateEvent, onDeleteEvent, onToggleCheckedIn, onManualBooking, onGoScan,
+  events, bookings, onCreateEvent, onDeleteEvent, onToggleCheckedIn, onDeleteBooking, onManualBooking, onGoScan,
 }) {
   const [tab, setTab] = useState("events");
   const [eventFilter, setEventFilter] = useState("all");
@@ -1312,6 +1352,7 @@ function AdminDashboard({
                     <th className="georgian">{t.spotCol}</th>
                     <th className="georgian">{t.statusCol}</th>
                     <th>{t.qrCol}</th>
+                    <th></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1340,6 +1381,17 @@ function AdminDashboard({
                           onClick={() => downloadQrPng(b.ticketCode)}
                         >
                           <QrCode size={16} />
+                        </button>
+                      </td>
+                      <td>
+                        <button
+                          className="icon-btn danger"
+                          title={t.deleteBooking}
+                          onClick={() => {
+                            if (window.confirm(t.confirmDeleteBooking)) onDeleteBooking(b.id);
+                          }}
+                        >
+                          <Trash2 size={16} />
                         </button>
                       </td>
                     </tr>
